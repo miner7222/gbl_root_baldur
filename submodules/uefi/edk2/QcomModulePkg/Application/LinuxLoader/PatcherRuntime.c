@@ -6,6 +6,12 @@
 **/
 
 #ifdef AUTO_PATCH_ABL
+/* LinuxLoader links CryptoPkg, whose include shims take precedence over
+ * patcher/uefi_include. CrtLibSupport maps string routines to BaseLib but
+ * only declares printf, so compile firmware patcher logging out here. */
+#include <string.h>
+#undef printf
+#define printf(...) ((void)0)
 #include "../../../../../patcher/src/arm64_inst/arm64_inst_decoder.c"
 #include "../../../../../patcher/src/arm64_inst/utils.c"
 #include "../../../../../patcher/src/patchs/core.c"
