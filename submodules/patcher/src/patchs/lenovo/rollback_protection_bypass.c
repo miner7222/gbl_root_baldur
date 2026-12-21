@@ -45,6 +45,72 @@ static bool rbp_is_cbz_x0(uint32_t raw) {
     return (raw & 0xFF00001Fu) == 0xB4000000u;
 }
 
+static uint32_t rbp_read_u32_unaligned(const char* buffer, int32_t off) {
+    return (uint8_t)buffer[off]
+         | ((uint8_t)buffer[off + 1] << 8)
+         | ((uint8_t)buffer[off + 2] << 16)
+         | ((uint8_t)buffer[off + 3] << 24);
+}
+
+static int32_t rbp_detect_pe_image_delta(const char* buffer, int32_t size) {
+    static const char* cached_buffer = 0;
+    static int32_t cached_size = 0;
+    static int32_t cached_delta = 0;
+
+    if (cached_buffer == buffer && cached_size == size)
+        return cached_delta;
+
+    cached_buffer = buffer;
+    cached_size = size;
+    cached_delta = 0;
+
+    if (size < 0x44)
+        return 0;
+
+    int32_t limit = size - 0x44;
+    if (limit > 0x1000) limit = 0x1000;
+
+    for (int32_t off = 0; off <= limit; ++off) {
+        if (buffer[off] != 'M' || buffer[off + 1] != 'Z')
+            continue;
+
+        uint32_t pe_rel = rbp_read_u32_unaligned(buffer, off + 0x3c);
+        int64_t pe_sig = (int64_t)off + (int64_t)pe_rel;
+        if (pe_sig < 0 || pe_sig + 4 > size)
+            continue;
+
+        if (buffer[pe_sig] == 'P'
+            && buffer[pe_sig + 1] == 'E'
+            && buffer[pe_sig + 2] == 0
+            && buffer[pe_sig + 3] == 0) {
+            cached_delta = off;
+            return cached_delta;
+        }
+    }
+
+    return 0;
+}
+
+static int64_t rbp_calc_adrl_file_offset(const char* buffer, int32_t size,
+                                         int32_t adrp_off,
+                                         uint64_t load_base) {
+    DecodedInst d0 = decode_at(buffer, adrp_off);
+    DecodedInst d1 = decode_at(buffer, adrp_off + 4);
+
+    if (d0.type != INST_ADRP) return -1;
+    if (d1.type != INST_ADD_X_IMM) return -1;
+    if (d1.rt != d0.rt || d1.rn != d0.rt) return -1;
+
+    int32_t image_delta = rbp_detect_pe_image_delta(buffer, size);
+    int64_t image_off = (int64_t)adrp_off - image_delta;
+    if (image_off < 0) return -1;
+
+    uint64_t pc      = load_base + (uint64_t)image_off;
+    uint64_t page_pc = pc & ~0xFFFull;
+    uint64_t target_va = (uint64_t)((int64_t)page_pc + d0.simm) + d1.imm;
+    return (int64_t)(target_va - load_base) + image_delta;
+}
+
 static int32_t rbp_find_string_offset(const char* buffer, int32_t size,
                                       const char* needle) {
     int32_t len = (int32_t)strlen(needle);
@@ -68,7 +134,7 @@ static int32_t rbp_find_rollback_compare_branch(const char* buffer,
         return -1;
 
     for (int32_t xref = 0; xref <= size - 8; xref += 4) {
-        if (calc_adrl_file_offset(buffer, xref, 0) != msg_off)
+        if (rbp_calc_adrl_file_offset(buffer, size, xref, 0) != msg_off)
             continue;
 
         int32_t start = xref - 0x60;
@@ -98,7 +164,7 @@ static int32_t rbp_find_rollback_index_start(const char* buffer,
         return -1;
 
     for (int32_t xref = 0; xref <= size - 8; xref += 4) {
-        if (calc_adrl_file_offset(buffer, xref, 0) != msg_off)
+        if (rbp_calc_adrl_file_offset(buffer, size, xref, 0) != msg_off)
             continue;
 
         int32_t start = xref - 0xA0;
