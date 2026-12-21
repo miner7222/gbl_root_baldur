@@ -4,17 +4,19 @@
 
 /* AVB and TZ rollback protection bypass.
  *
- * This patch covers three separate rollback channels:
+ * This patch covers four rollback channels:
  *   1. force the AVB image-vs-stored rollback comparison to its accept path
- *   2. replace WriteRollbackIndex with a success-return stub
- *   3. suppress both TZ rollback-version update SIPs with fake success
+ *   2. replace ReadRollbackIndex with a success stub returning stored index 0
+ *   3. replace WriteRollbackIndex with a success-return stub
+ *   4. suppress both TZ rollback-version update SIPs with fake success
  *
- * All four sites must be located before any instruction is changed.
+ * All sites must be located before any instruction is changed.
  */
 #define RBP_EXPECTED_PATCHES ROLLBACK_PROTECTION_EXPECTED_PATCHES
 #define RBP_MOV_W0_WZR 0x2A1F03E0u
 #define RBP_RET_X30 0xD65F03C0u
 #define RBP_MOV_X0_XZR 0xAA1F03E0u
+#define RBP_STR_XZR_X2 0xF900005Fu
 
 static bool rbp_is_cmp_x_reg(uint32_t raw) {
     return (raw & 0xFFE0FC1Fu) == 0xEB00001Fu;
@@ -85,10 +87,9 @@ static int32_t rbp_find_rollback_compare_branch(const char* buffer,
     return count == 1 ? found : -1;
 }
 
-static int32_t rbp_find_write_rollback_index_start(const char* buffer,
-                                                   int32_t size) {
-    static const char msg[] =
-        "WriteRollbackIndex Location %d, RollbackIndex %d";
+static int32_t rbp_find_rollback_index_start(const char* buffer,
+                                             int32_t size,
+                                             const char* msg) {
     int32_t msg_off = rbp_find_string_offset(buffer, size, msg);
     int32_t found = -1;
     int32_t count = 0;
@@ -114,6 +115,20 @@ static int32_t rbp_find_write_rollback_index_start(const char* buffer,
     }
 
     return count == 1 ? found : -1;
+}
+
+static int32_t rbp_find_write_rollback_index_start(const char* buffer,
+                                                   int32_t size) {
+    static const char msg[] =
+        "WriteRollbackIndex Location %d, RollbackIndex %d";
+    return rbp_find_rollback_index_start(buffer, size, msg);
+}
+
+static int32_t rbp_find_read_rollback_index_start(const char* buffer,
+                                                  int32_t size) {
+    static const char msg[] =
+        "ReadRollbackIndex Location %d, RollbackIndex %d";
+    return rbp_find_rollback_index_start(buffer, size, msg);
 }
 
 static int32_t rbp_find_tz_rollback_update_blr(const char* buffer,
@@ -158,18 +173,19 @@ static int32_t rbp_find_tz_rollback_update_blr(const char* buffer,
 
 int32_t patch_rollback_protection_bypass(char* buffer, int32_t size) {
     int32_t compare_br = rbp_find_rollback_compare_branch(buffer, size);
+    int32_t read_fn = rbp_find_read_rollback_index_start(buffer, size);
     int32_t write_fn = rbp_find_write_rollback_index_start(buffer, size);
     int32_t scm_ab_blr = rbp_find_tz_rollback_update_blr(
         buffer, size, 0x52802201u, 0x72A64001u);
     int32_t scm_legacy_blr = rbp_find_tz_rollback_update_blr(
         buffer, size, 0x528023C1u, 0x72A04001u);
 
-    if (compare_br < 0 || write_fn < 0
+    if (compare_br < 0 || read_fn < 0 || write_fn < 0
         || scm_ab_blr < 0 || scm_legacy_blr < 0) {
         printf("rollback bypass: incomplete locator "
-               "compare=0x%X write=0x%X scm_ab=0x%X scm_legacy=0x%X, "
-               "skipping\n",
-               compare_br, write_fn, scm_ab_blr, scm_legacy_blr);
+               "compare=0x%X read=0x%X write=0x%X scm_ab=0x%X "
+               "scm_legacy=0x%X, skipping\n",
+               compare_br, read_fn, write_fn, scm_ab_blr, scm_legacy_blr);
         return 0;
     }
 
@@ -177,6 +193,12 @@ int32_t patch_rollback_protection_bypass(char* buffer, int32_t size) {
            compare_br, read_instr(buffer, compare_br));
     write_instr(buffer, compare_br,
                 rbp_b_from_b_cond(read_instr(buffer, compare_br)));
+
+    printf("rollback bypass: ReadRollbackIndex @ 0x%X -> 0\n",
+           read_fn);
+    write_instr(buffer, read_fn, RBP_STR_XZR_X2);
+    write_instr(buffer, read_fn + 4, RBP_MOV_W0_WZR);
+    write_instr(buffer, read_fn + 8, RBP_RET_X30);
 
     printf("rollback bypass: WriteRollbackIndex @ 0x%X -> success\n",
            write_fn);
