@@ -264,7 +264,17 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR, "Unable to start the FAT stack: %r\n", Status));
     }
-    SfbLaunchDefaultEntry ();
+    Status = SfbConfigStoreMount ();
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "Booting without a config store: %r\n", Status));
+    }
+    (VOID)SfbMemFixupLoadConfig ();
+    SfbSecurityLoadCerts ();
+    if (!SfbSecurityAuthEnabled ()) {
+      SfbSecurityGrantPrivilege ();
+    }
+    (VOID)SfbSecurityInstallProtocol ();
+    SfbRunStartup (FALSE);
     goto stack_guard_update_default;
 #else
     UINT8  MenuRequested;
