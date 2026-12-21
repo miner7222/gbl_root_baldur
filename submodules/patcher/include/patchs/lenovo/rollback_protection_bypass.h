@@ -1,0 +1,6 @@
+#ifndef PATCHS_LENOVO_ROLLBACK_PROTECTION_BYPASS_H
+#define PATCHS_LENOVO_ROLLBACK_PROTECTION_BYPASS_H
+#include <stdint.h>
+#define ROLLBACK_PROTECTION_EXPECTED_PATCHES 4
+int32_t patch_rollback_protection_bypass(char* buffer, int32_t size);
+#endif /* PATCHS_LENOVO_ROLLBACK_PROTECTION_BYPASS_H */
