@@ -183,6 +183,7 @@ int32_t patch_adrl_unlocked_to_locked(char* buffer, int32_t size, uint64_t load_
 #include "patchs/lenovo/avb_key_swap.h"
 #include "patchs/lenovo/unlock_region_token.h"
 #include "patchs/lenovo/flashing_unlock_verify_bypass.h"
+#include "patchs/lenovo/fastboot_rollback_tools.h"
 #include "patchs/lenovo/rollback_protection_bypass.h"
 bool PatchBuffer(char* data, int32_t size) {
     if (patch_abl_gbl(data, size) != 0)
@@ -254,6 +255,9 @@ bool PatchBuffer(char* data, int32_t size) {
         printf("Warning: lock-flash cmd patch not applied\n");
     }
     #endif
+
+    if (patch_fastboot_rollback_tools(data, size) == 0)
+        printf("Info: fastboot rollback tools not applied\n");
 
     if (patch_rollback_protection_bypass(data, size)
         != ROLLBACK_PROTECTION_EXPECTED_PATCHES)

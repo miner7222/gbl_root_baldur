@@ -18,5 +18,6 @@
 #include "../../../../../patcher/src/patchs/lenovo/avb_key_swap.c"
 #include "../../../../../patcher/src/patchs/lenovo/unlock_region_token.c"
 #include "../../../../../patcher/src/patchs/lenovo/flashing_unlock_verify_bypass.c"
+#include "../../../../../patcher/src/patchs/lenovo/fastboot_rollback_tools.c"
 #include "../../../../../patcher/src/patchs/lenovo/rollback_protection_bypass.c"
 #endif
