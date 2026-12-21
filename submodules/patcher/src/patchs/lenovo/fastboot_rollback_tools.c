@@ -10,8 +10,10 @@
  *   2. `getvar all`: append `stored_rollback_index:<idx> = <hex>` lines.
  *   3. `getvar all`: append `region:<ROW|PRC>` read from the RPMB DeviceInfo
  *      region record when the firmware provides that record.
- *   4. `getvar region`: answer the current DeviceInfo region code as an
- *      individual variable when the firmware provides that record.
+ *   4. `getvar region` and `getvar stored_rollback_index`: answer the same
+ *      values as individual variables (original TB321/TB520 publish 32
+ *      same-named `stored_rollback_index` entries, so only the base name is
+ *      valid, not a `:N` suffix).
  *
  * The stock ABL has no such command/getvar entry. The injection reuses the
  * low-impact `oem audio-framework` fastboot command slot, retargets the
@@ -874,16 +876,47 @@ int32_t patch_fastboot_rollback_tools(char* buffer, int32_t size) {
     pos = frt_emit_u32_instr(buffer, pos, frt_enc_add_sp_sp(0x100));
     pos = frt_emit_u32_instr(buffer, pos, frt_enc_b_file(pos, gv.all_target_off));
 
-    bool individual = has_region && gv.cmp_off >= 0
-        && gv.fail_bl_off >= 0 && gv.fail_fn >= 0
-        && gv.fail_ret_off >= 0;
+    bool individual = gv.cmp_off >= 0 && gv.fail_bl_off >= 0
+        && gv.fail_fn >= 0 && gv.fail_ret_off >= 0;
     int32_t one_stub = -1;
     int32_t one_adr_region = -1;
+    int32_t one_adr_rb = -1;
+    int32_t one_adr_fmt = -1;
     if (individual) {
         one_stub = pos;
         pos = frt_emit_u32_instr(buffer, pos, frt_enc_mov_x(20, 0));
+        int32_t cbnz_after_region = -1;
+        int32_t b_done_region = -1;
+        if (has_region) {
+            pos = frt_emit_u32_instr(buffer, pos, frt_enc_mov_x(0, 19));
+            one_adr_region = pos;
+            pos += 4;
+            pos = frt_emit_u32_instr(buffer, pos,
+                                     frt_enc_bl_file(pos, gv.cmp_off));
+            cbnz_after_region = pos;
+            pos += 4;
+            pos = frt_emit_adrp_add_addr(buffer, pos, 21,
+                                         pos - layout.delta,
+                                         (int32_t)devinfo_base);
+            pos = frt_emit_u32_instr(buffer, pos, frt_enc_movz_w(0, 0));
+            pos = frt_emit_u32_instr(buffer, pos, frt_enc_mov_x(1, 21));
+            pos = frt_emit_u32_instr(buffer, pos,
+                                     frt_enc_bl_file(pos, persist_fn));
+            pos = frt_emit_u32_instr(
+                buffer, pos,
+                frt_enc_add_x_imm(0, 21, FRT_REGION_CODE_FIELD));
+            pos = frt_emit_u32_instr(buffer, pos,
+                                     frt_enc_bl_file(pos, send_okay));
+            b_done_region = pos;
+            pos += 4;
+        }
+        int32_t try_rb = pos;
+        if (cbnz_after_region >= 0) {
+            write_instr(buffer, cbnz_after_region,
+                        frt_enc_cbnz_w_file(cbnz_after_region, try_rb, 0));
+        }
         pos = frt_emit_u32_instr(buffer, pos, frt_enc_mov_x(0, 19));
-        one_adr_region = pos;
+        one_adr_rb = pos;
         pos += 4;
         pos = frt_emit_u32_instr(buffer, pos,
                                  frt_enc_bl_file(pos, gv.cmp_off));
@@ -896,12 +929,21 @@ int32_t patch_fastboot_rollback_tools(char* buffer, int32_t size) {
         pos = frt_emit_u32_instr(buffer, pos, frt_enc_mov_x(1, 21));
         pos = frt_emit_u32_instr(buffer, pos,
                                  frt_enc_bl_file(pos, persist_fn));
-        pos = frt_emit_u32_instr(
-            buffer, pos,
-            frt_enc_add_x_imm(0, 21, FRT_REGION_CODE_FIELD));
+        pos = frt_emit_u32_instr(buffer, pos, frt_enc_sub_sp_sp(0x100));
+        pos = frt_emit_u32_instr(buffer, pos, frt_enc_add_x_imm(0, 31, 0));
+        pos = frt_emit_u32_instr(buffer, pos, frt_enc_movz_w(1, 0x80));
+        one_adr_fmt = pos;
+        pos += 4;
+        pos = frt_emit_u32_instr(buffer, pos, frt_enc_movz_w(3, 31));
+        pos = frt_emit_u32_instr(buffer, pos,
+                                 frt_enc_ldr_x_unsigned(21, 4, 0x990u));
+        pos = frt_emit_u32_instr(buffer, pos,
+                                 frt_enc_bl_file(pos, gv.formatter_off));
+        pos = frt_emit_u32_instr(buffer, pos, frt_enc_add_x_imm(0, 31, 0));
         pos = frt_emit_u32_instr(buffer, pos,
                                  frt_enc_bl_file(pos, send_okay));
-        int32_t b_done = pos;
+        pos = frt_emit_u32_instr(buffer, pos, frt_enc_add_sp_sp(0x100));
+        int32_t b_done_rb = pos;
         pos += 4;
         int32_t not_ours = pos;
         write_instr(buffer, cbnz_not_ours,
@@ -910,7 +952,12 @@ int32_t patch_fastboot_rollback_tools(char* buffer, int32_t size) {
         pos = frt_emit_u32_instr(buffer, pos,
                                  frt_enc_bl_file(pos, gv.fail_fn));
         int32_t one_done = pos;
-        write_instr(buffer, b_done, frt_enc_b_file(b_done, one_done));
+        if (b_done_region >= 0) {
+            write_instr(buffer, b_done_region,
+                        frt_enc_b_file(b_done_region, one_done));
+        }
+        write_instr(buffer, b_done_rb,
+                    frt_enc_b_file(b_done_rb, one_done));
         pos = frt_emit_u32_instr(buffer, pos,
                                  frt_enc_b_file(pos, gv.fail_ret_off));
     }
@@ -928,12 +975,24 @@ int32_t patch_fastboot_rollback_tools(char* buffer, int32_t size) {
             buffer[pos++] = region_fmt[i];
     }
     int32_t region_lit_off = -1;
+    int32_t stored_lit_off = -1;
+    int32_t rb_fmt_off = -1;
     if (individual) {
         static const char region_lit[] = "region";
+        static const char stored_lit[] = "stored_rollback_index";
+        static const char rb_fmt[] = "%d = %x";
         pos = (pos + 3) & ~3;
         region_lit_off = pos;
         for (int32_t i = 0; i < (int32_t)sizeof(region_lit); ++i)
             buffer[pos++] = region_lit[i];
+        pos = (pos + 3) & ~3;
+        stored_lit_off = pos;
+        for (int32_t i = 0; i < (int32_t)sizeof(stored_lit); ++i)
+            buffer[pos++] = stored_lit[i];
+        pos = (pos + 3) & ~3;
+        rb_fmt_off = pos;
+        for (int32_t i = 0; i < (int32_t)sizeof(rb_fmt); ++i)
+            buffer[pos++] = rb_fmt[i];
     }
     if (pos > cave_off + (int32_t)FRT_CAVE_SIZE)
         return 0;
@@ -945,8 +1004,14 @@ int32_t patch_fastboot_rollback_tools(char* buffer, int32_t size) {
                     frt_enc_adr_file(0, adr_region_pos, region_str_off));
     }
     if (individual) {
-        write_instr(buffer, one_adr_region,
-                    frt_enc_adr_file(1, one_adr_region, region_lit_off));
+        if (has_region && one_adr_region >= 0) {
+            write_instr(buffer, one_adr_region,
+                        frt_enc_adr_file(1, one_adr_region, region_lit_off));
+        }
+        write_instr(buffer, one_adr_rb,
+                    frt_enc_adr_file(1, one_adr_rb, stored_lit_off));
+        write_instr(buffer, one_adr_fmt,
+                    frt_enc_adr_file(2, one_adr_fmt, rb_fmt_off));
         write_instr(buffer, gv.fail_bl_off,
                     frt_enc_b_file(gv.fail_bl_off, one_stub));
     }
